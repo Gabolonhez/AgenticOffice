@@ -284,6 +284,21 @@ describe('chat: lista que roda um agente por item', () => {
     expect(worktrees.discard).not.toHaveBeenCalled();
   });
 
+  it('lista automática: falta um programa do vboards.check → não gasta a volta do agente; vai para review com o aviso', async () => {
+    const worktrees = { create: vi.fn(async () => ({ path: 'C:\wt', branch: 'agentic/lista-1', base: 'abc' })), merge: vi.fn(), discard: vi.fn(), summary: vi.fn(), diff: vi.fn(async () => '') };
+    const gate = { checks: vi.fn(async () => ({ ok: false, tail: 'x', missing: 'pnpm' })), review: vi.fn() };
+    const { svc, end, chat } = setup({ worktrees, gate });
+    svc.create({ items: items('a'), options, isolated: true }, { check: 'pnpm test', reviewer: 'claude' });
+    await flush();
+    end('chat:1', 'done', 'Feito.');
+    await flush();
+    expect(chat.send).not.toHaveBeenCalled();
+    const item = svc.get('r1')!.items[0];
+    expect(item).toMatchObject({ state: 'review', gate: 'fail', verified: false });
+    expect(item.retried).toBeFalsy();
+    expect(item.report).toContain('Falta instalar "pnpm"');
+  });
+
   it('risco e approvedAt do item só vêm da abertura automática (servidor), nunca do corpo do pedido', async () => {
     const raw = { text: 'a', vboardsTaskId: 'c:1', risk: 'low', riskWhy: 'estilo', approvedAt: '2026-11-06T10:00:00.000Z' };
     const vb = { vboards: { begin: vi.fn(async () => ({ agentId: 'chat:1' })) } };

@@ -25,7 +25,7 @@ import { errMsg, log } from '../log';
 import type { Provider } from '../../shared/types';
 import type { ChatOpener } from '../vboards/vboards';
 import type { QuotaBlock } from './quota';
-import { fixRequest, gatePassed, gateReport, gateVerified, type CheckResult, type QaResult, type ReviewResult } from './gate';
+import { fixable, fixRequest, gatePassed, gateReport, gateVerified, type CheckResult, type QaResult, type ReviewResult } from './gate';
 import { diffRisk, finalRisk, parseRisk } from './risk';
 import type { ChatService } from './service';
 import { appendJournal, trimJournal, type JournalStage } from './journal';
@@ -709,7 +709,7 @@ export class RunService {
     const passed = gatePassed(checks, review);
     item.gate = passed ? 'pass' : 'fail';
     item.verified = gateVerified(checks, review);
-    if (!passed && !item.retried) {
+    if (!passed && !item.retried && fixable(checks, review)) {
       item.retried = true;
       this.save();
       // Uma volta só: o próximo fim de rodada (turnEnded → finish) passa de novo pelo portão e termina em 'review'.

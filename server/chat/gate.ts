@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { maskSecrets } from '../../shared/activity';
 import { CHAT_TEXT_MAX } from '../../shared/chat';
 import { tr } from '../../shared/i18n';
@@ -26,6 +27,10 @@ import { noPushEnv } from './worktree';
 
 export const CHECK_TIMEOUT_MS = 10 * 60_000;
 export const CHECK_TAIL_MAX = 1_500;
+/** Trecho com as linhas de erro que vem antes do fim da saída, quando a checagem falha e a saída é longa. */
+export const CHECK_ERRORS_MAX = 2_000;
+/** Linhas guardadas depois de cada linha de erro. */
+const ERROR_CONTEXT = 6;
 export const DIFF_MAX = 20_000;
 export const REPORT_MAX = 2_000;
 const OUTPUT_KEEP = 64 * 1024;
@@ -33,7 +38,8 @@ const OUTPUT_KEEP = 64 * 1024;
 /** Corta mantendo as quebras de linha (o truncate do activity junta tudo numa linha). */
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-export interface CheckResult { ok: boolean; tail: string }
+/** `missing`: programa do próprio vboards.check que não existe no computador (o agente não tem como corrigir). */
+export interface CheckResult { ok: boolean; tail: string; missing?: string }
 export type ReviewResult = { ok: boolean; findings: string; by: string } | { error: string; by: string };
 
 function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -42,13 +48,47 @@ function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return withoutSecrets({ ...env, ...noPushEnv(env), ...extra });
 }
 
-/** O vboards.check num shell, na cópia isolada: passa com código 0 dentro do prazo. Guarda o fim da saída, mascarado. */
+/** O que o agente precisa ler de uma checagem que falhou: as linhas de erro que ficaram antes do fim, e o fim da saída. */
+export function failureOutput(out: string): string {
+  const tail = out.slice(-CHECK_TAIL_MAX);
+  const head = out.slice(0, -CHECK_TAIL_MAX);
+  if (!head) return tail;
+  const lines = head.split(/\r?\n/);
+  const keep = new Set<number>();
+  lines.forEach((line, i) => {
+    // As linhas "✓ nome do teste" podem citar "Error" sem ser erro.
+    if (/^\s*(✓|√|ok\b)/.test(line) || !/[Ee]rror|ERROR|FAIL|failed|panicked|Exception|Traceback/.test(line)) return;
+    for (let j = i; j <= i + ERROR_CONTEXT && j < lines.length && (j === i || lines[j].trim()); j++) keep.add(j);
+  });
+  const errors = cut([...keep].sort((a, b) => a - b).map((i) => lines[i]).join('\n'), CHECK_ERRORS_MAX);
+  return errors ? `${errors}\n[...]\n${tail}` : tail;
+}
+
+/**
+ * Programa que o shell não achou, só se ele aparece no próprio vboards.check: um que falta dentro de um script do
+ * projeto (ex.: o vitest do `npm test`) pode ser culpa da mudança e volta para o agente.
+ */
+export function missingProgram(cmd: string, code: number | null, out: string): string | undefined {
+  // O cmd.exe sai com 1 (ou 9009) e avisa na língua do Windows; o sh sai com 127.
+  if (code !== 127 && code !== 9009 && code !== 1) return undefined;
+  for (const m of out.matchAll(/^'"?([^'"\r\n]+)"?' .*(?:recognized|reconhecid|reconoce|reconnu)|^(?:\/bin\/)?(?:sh|bash|dash|zsh): (?:line )?(?:\d+: )?([^:\r\n]+): (?:command )?not found$/gm)) {
+    const name = m[1] ?? m[2];
+    if (cmd.split(/[\s;&|()"']+/).includes(name)) return name;
+  }
+  return undefined;
+}
+
+/** O vboards.check num shell, na cópia isolada: passa com código 0 dentro do prazo. Guarda o fim da saída (e os erros, se falhou), mascarado. */
 export function runChecks(cmd: string, cwd: string, timeoutMs = CHECK_TIMEOUT_MS, extraEnv: NodeJS.ProcessEnv = {}): Promise<CheckResult> {
   return new Promise((ok) => {
     let out = '';
     let timedOut = false;
     const keep = (d: Buffer | string) => void (out = (out + String(d)).slice(-OUTPUT_KEEP));
-    const finish = (pass: boolean, extra = '') => ok({ ok: pass, tail: maskSecrets(`${out}${extra}`).trim().slice(-CHECK_TAIL_MAX) });
+    const finish = (pass: boolean, extra = '', code: number | null = null) => {
+      const text = maskSecrets(stripVTControlCharacters(`${out}${extra}`)).trim();
+      const missing = pass ? undefined : missingProgram(cmd, code, text);
+      ok({ ok: pass, tail: pass ? text.slice(-CHECK_TAIL_MAX) : failureOutput(text), ...(missing ? { missing } : {}) });
+    };
     let proc: ReturnType<typeof spawn>;
     try {
       proc = spawn(cmd, { cwd, shell: true, env: cleanEnv(extraEnv), windowsHide: true, detached: process.platform !== 'win32' });
@@ -67,7 +107,7 @@ export function runChecks(cmd: string, cwd: string, timeoutMs = CHECK_TIMEOUT_MS
     });
     proc.on('close', (code) => {
       clearTimeout(timer);
-      finish(code === 0 && !timedOut, timedOut ? `\n${tr('Checagens passaram de {0} min.', [Math.round(timeoutMs / 60_000)])}` : '');
+      finish(code === 0 && !timedOut, timedOut ? `\n${tr('Checagens passaram de {0} min.', [Math.round(timeoutMs / 60_000)])}` : '', code);
     });
   });
 }
@@ -240,10 +280,13 @@ export const gatePassed = (checks: CheckResult | undefined, review: ReviewResult
  */
 export const gateVerified = (checks: CheckResult | undefined, review: ReviewResult | undefined): boolean => !!checks?.ok && !!review && !('error' in review) && review.ok;
 
+/** O agente tem o que corrigir: a checagem falhou por causa do trabalho (não por faltar programa) ou a revisão achou problemas. */
+export const fixable = (checks: CheckResult | undefined, review: ReviewResult | undefined): boolean => (!!checks && !checks.ok && !checks.missing) || (!!review && !('error' in review) && !review.ok);
+
 /** O que volta para o agente (uma vez) quando o portão falha. */
 export function fixRequest(checks: CheckResult | undefined, review: ReviewResult | undefined): string {
   const parts = [tr('O portão de qualidade encontrou problemas no seu trabalho. Corrija o que for preciso (sem git push) e termine com um resumo do que mudou.')];
-  if (checks && !checks.ok) parts.push(`${tr('Checagens falharam. Fim da saída:')}\n${checks.tail}`);
+  if (checks && !checks.ok && !checks.missing) parts.push(`${tr('Checagens falharam. Erros e fim da saída:')}\n${checks.tail}`);
   if (review && !('error' in review) && !review.ok) parts.push(`${tr('Revisão do diff:')}\n${review.findings}`);
   return cut(parts.join('\n\n'), CHAT_TEXT_MAX);
 }
@@ -256,7 +299,7 @@ export const REPORT_COMMITS_MAX = 10;
  * run-metrics), commits da cópia (SHA curto + mensagem) e resumo do agente.
  */
 export function gateReport(r: { branch: string; checks?: CheckResult; qa?: QaResult; review?: ReviewResult; summary?: string; retried?: boolean; missing?: string[]; risk?: RiskVerdict; usd?: number; commits?: string[] }): string {
-  const checks = !r.checks ? tr('Checagens: sem vboards.check.') : r.checks.ok ? tr('Checagens: OK.') : `${tr('Checagens: FALHARAM.')}\n${cut(r.checks.tail, 500)}`;
+  const checks = !r.checks ? tr('Checagens: sem vboards.check.') : r.checks.ok ? tr('Checagens: OK.') : r.checks.missing ? tr('Checagens: NÃO RODARAM. Falta instalar "{0}" neste computador (está no vboards.check).', [r.checks.missing]) : `${tr('Checagens: FALHARAM.')}\n${cut(r.checks.tail, 500)}`;
   const review = !r.review
     ? tr('Revisão: sem mudanças no diff.')
     : 'error' in r.review

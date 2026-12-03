@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gatePassed, gateReport, gateVerified, listShots, REPORT_COMMITS_MAX, parseReview, refineArgs, refinerFor, REPORT_MAX, reviewerFor, runChecks, runQa } from './gate';
+import { CHECK_TAIL_MAX, failureOutput, fixable, fixRequest, gatePassed, gateReport, gateVerified, listShots, missingProgram, REPORT_COMMITS_MAX, parseReview, refineArgs, refinerFor, REPORT_MAX, reviewerFor, runChecks, runQa } from './gate';
 
 const cwd = process.cwd();
 
@@ -13,6 +13,36 @@ describe('portão: checagens', () => {
     expect(pass.ok).toBe(true);
     expect(pass.tail).toContain('fim');
     expect(pass.tail).not.toContain('aaaaaaaaaaaaaaaaaaaa');
+  });
+
+  it('falhou com saída longa: o erro do começo vai junto com o fim; nome de teste que passou não conta como erro', () => {
+    const ok = Array.from({ length: 200 }, (_, i) => `✓ mostra Error ${i}`).join('\n');
+    const out = failureOutput(`FAIL soma.test.ts\nAssertionError: expected 1 to be 2\n\n${ok}\nfim da saída`);
+    expect(out.startsWith('FAIL soma.test.ts\nAssertionError: expected 1 to be 2\n[...]\n')).toBe(true);
+    expect(out.endsWith('fim da saída')).toBe(true);
+    expect(failureOutput('curta')).toBe('curta');
+    expect(failureOutput('x\n'.repeat(5000))).toHaveLength(CHECK_TAIL_MAX);
+  });
+
+  it('programa do vboards.check que não existe: marca missing, não volta ao agente e o relatório avisa', async () => {
+    const r = await runChecks('hb-nao-existe --x', cwd);
+    expect(r).toMatchObject({ ok: false, missing: 'hb-nao-existe' });
+    expect(fixable(r, undefined)).toBe(false);
+    expect(gatePassed(r, undefined)).toBe(false);
+    expect(gateReport({ branch: 'b', checks: r })).toContain('Falta instalar "hb-nao-existe"');
+    // Com problema da revisão, volta só a revisão.
+    const review = { ok: false, findings: 'PROBLEMAS', by: 'codex' };
+    expect(fixable(r, review)).toBe(true);
+    expect(fixRequest(r, review)).not.toContain('Checagens falharam');
+    expect(fixable({ ok: false, tail: 'x' }, undefined)).toBe(true);
+  });
+
+  it('missingProgram: avisos do sh e do Windows em outras línguas; programa de dentro de um script volta ao agente', () => {
+    expect(missingProgram('pnpm test', 127, 'sh: 1: pnpm: not found')).toBe('pnpm');
+    expect(missingProgram('pnpm test', 127, '/bin/sh: pnpm: command not found')).toBe('pnpm');
+    expect(missingProgram('pnpm test', 1, "'pnpm' n�o � reconhecido como um comando interno")).toBe('pnpm');
+    expect(missingProgram('npm test', 1, "'vitest' is not recognized as an internal or external command,")).toBeUndefined();
+    expect(missingProgram('npm test', 2, "'npm' is not recognized")).toBeUndefined();
   });
 
   it('passou do prazo: reprova', async () => {
