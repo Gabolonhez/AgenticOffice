@@ -5,7 +5,7 @@
 // Node puro e sem dependências: também é importado pelo auxiliar do host (via tsx).
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { DeliveryAttachmentKind } from '../../shared/types';
 import { tr } from '../../shared/i18n';
 
@@ -35,7 +35,7 @@ const TYPES: Readonly<Record<string, { kind: DeliveryAttachmentKind; type: strin
 };
 
 /** Pastas e nomes que nunca saem, mesmo que um agente os "entregue" (texto injetado num transcript, por exemplo). */
-const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config\/gh|\.config\/gcloud|Keychains|\.habblaud\/remote-tls)(\/|$)/i;
+const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config\/gh|\.config\/gcloud|Keychains|AppData\/Roaming|\.habblaud\/remote-tls)(\/|$)/i;
 const SECRET_NAMES = /(^|\/)(\.env[^/]*|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|keystore|jks|kdbx)|[^/]*(secret|credential|password|senha|token)[^/]*)$/i;
 
 export function extensionOf(path: string): string {
@@ -49,9 +49,18 @@ export function fileType(path: string): { kind: DeliveryAttachmentKind; type: st
   return TYPES[extensionOf(path)];
 }
 
+const DRIVE = /^[a-z]:[\\/]/i;
+const slashes = (path: string): string => path.replace(/\\/g, '/');
+
+/** Funções de caminho pelo formato dele (C:\... ou /...), não pelo sistema: o servidor pode estar no Docker e os arquivos no Windows. */
+export const pathLib = (path: string): typeof posix => (DRIVE.test(path) ? win32 : posix);
+
 /** Motivo para NÃO mostrar o caminho (só olhando o texto), ou undefined. */
-export function pathProblem(path: string): string | undefined {
-  if (!path || path.includes('\0') || !path.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(path)) return tr('caminho inválido');
+export function pathProblem(raw: string): string | undefined {
+  const path = slashes(raw);
+  // Nada de rede (\\servidor\... faria o Windows mandar a senha da conta) nem de fluxo escondido (C:\a:b.png).
+  const rooted = DRIVE.test(path) ? !path.slice(2).includes(':') : /^\/(?!\/)/.test(path);
+  if (!rooted || path.includes('\0') || /(^|\/)\.\.(\/|$)/.test(path)) return tr('caminho inválido');
   if (!fileType(path)) return tr('tipo de arquivo que não se mostra aqui');
   if (SECRET_DIRS.test(path) || SECRET_NAMES.test(path)) return tr('arquivo protegido');
   return undefined;
@@ -60,7 +69,7 @@ export function pathProblem(path: string): string | undefined {
 /** Confere no disco (links resolvidos, tamanho, arquivo comum). Devolve o caminho real ou o motivo. */
 export function checkFile(
   path: string,
-  fs: { realpath(p: string): string; stat(p: string): { isFile(): boolean; size: number } } = { realpath: realpathSync, stat: statSync },
+  fs: { realpath(p: string): string; stat(p: string): { isFile(): boolean; size: number } } = { realpath: realpathSync.native, stat: statSync },
 ): { path: string; size: number } | { error: string } {
   const bad = pathProblem(path);
   if (bad) return { error: bad };
@@ -83,7 +92,7 @@ export function checkFile(
 export function tempRoots(): string[] {
   const out = new Set<string>(['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']);
   try {
-    out.add(realpathSync(tmpdir()));
+    out.add(realpathSync.native(tmpdir()));
   } catch {
     out.add(tmpdir());
   }
@@ -99,10 +108,13 @@ export function insideKnownFolder(
   path: string,
   opts: { accountDirs: readonly string[]; roots: readonly string[]; exists?: (p: string) => boolean },
 ): boolean {
-  if (opts.roots.some((r) => r && path.startsWith(`${r.replace(/\/+$/, '')}/`))) return true;
+  const real = slashes(path);
+  // O Windows não diferencia maiúsculas de minúsculas.
+  const fold = (p: string) => (DRIVE.test(real) ? p.toLowerCase() : p);
+  if (opts.roots.some((r) => r && fold(real).startsWith(`${fold(slashes(r)).replace(/\/+$/, '')}/`))) return true;
   const exists = opts.exists ?? existsSync;
   // Mesma codificação de sources/watcher.ts (encodeCwd): todo caractere não alfanumérico vira "-".
-  for (let dir = dirname(path); dir.split('/').filter(Boolean).length >= 2; dir = dirname(dir)) {
+  for (let dir = posix.dirname(real); dir.split('/').filter(Boolean).length >= 2; dir = posix.dirname(dir)) {
     const encoded = dir.replace(/[^a-zA-Z0-9]/g, '-');
     if (opts.accountDirs.some((acc) => exists(join(acc, 'projects', encoded)))) return true;
   }

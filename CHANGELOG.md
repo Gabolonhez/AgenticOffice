@@ -24,6 +24,12 @@ do meio (0.**3**.0).
 - **Listas automáticas sem os MCPs do usuário** (só o do escritório e o `.mcp.json` do projeto) e com a trava de push
   também no PowerShell e no `git -C <pasta> push`.
 - **Relatório do portão** com o custo do agente e os commits da cópia; o PR do "Subir" leva os relatórios.
+- **Entregas no Windows:** os arquivos entregues pelos agentes (`C:\...`) passam a aparecer e abrir; antes eram todos
+  descartados.
+- **Erro mais claro para o agente:** quando a checagem falha com uma saída longa, o agente recebe as linhas de erro e o
+  fim da saída, não só o fim.
+- **Programa que falta não gasta a correção:** se um programa do `vboards.check` não existe no computador, o item vai
+  para revisão com o aviso do que instalar, sem voltar ao agente por isso.
 - **README:** nova seção "Modos de autonomia" (padrão, automático e sempre humano, pré-requisitos e avisos).
 
 ### Jarvis em tela cheia com cara de HUD

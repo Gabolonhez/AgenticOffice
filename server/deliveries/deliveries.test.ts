@@ -64,6 +64,10 @@ describe('entregas: texto', () => {
     expect(linkedFiles('veja [a](telas/a.png) e [b](https://x.com/b.png) e /Users/ana/.ssh/k.png', '/Users/ana/proj')).toEqual(['/Users/ana/proj/telas/a.png']);
     expect(linkedFiles('[c](relativo.png)')).toEqual([]);
   });
+
+  it('links do Windows: C:\\, C:/, file:/// e relativos ao projeto; nada protegido', () => {
+    expect(linkedFiles('[a](telas/a.png), [b](file:///D:/p/b.png), [c](https://x.com/c.png), D:\\p\\d.png, `D:/p/d.png` e C:\\Users\\ana\\.ssh\\k.png', 'D:\\p')).toEqual(['D:\\p\\telas\\a.png', 'D:\\p\\b.png', 'D:\\p\\d.png']);
+  });
 });
 
 describe('entregas: pedidos do transcript', () => {

@@ -7,12 +7,11 @@
 // Cada transcript é relido só quando muda (mtime/tamanho). Os anexos ganham ids opacos: o navegador nunca vê caminhos.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { isAbsolute, join, normalize } from 'node:path';
 import { tr } from '../../shared/i18n';
 import type { DeliveryAttachment, DeliveryInfo, Provider, RecentSession, TerminalEntry } from '../../shared/types';
 import type { TerminalParser } from '../sources/terminal';
 import { FileTail } from '../sources/tail';
-import { fileType, pathProblem } from './files';
+import { fileType, pathLib, pathProblem } from './files';
 
 /** Quanto do fim de cada transcript entra (os pedidos mais antigos de uma sessão longa ficam de fora). */
 export const TAIL_BYTES = 6 * 1024 * 1024;
@@ -28,7 +27,7 @@ const MIN_TEXT = 30;
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 /** Caminhos de arquivo de ver citados na resposta: em links markdown ou soltos. */
 const LINK_RE = /\]\(\s*<?([^)\s>]+?\.(?:png|jpe?g|gif|webp|svg|pdf|mp4|mov|webm|html?))(?::\d+)?>?\s*\)/gi;
-const BARE_RE = /(?:^|[\s(`"'])(\/[^\s`"'()<>]+?\.(?:png|jpe?g|gif|webp|svg|pdf|mp4|mov|webm|html?))(?=$|[\s`"'),.;:!?])/gim;
+const BARE_RE = /(?:^|[\s(`"'])((?:[a-z]:[\\/]|\/)[^\s`"'()<>]+?\.(?:png|jpe?g|gif|webp|svg|pdf|mp4|mov|webm|html?))(?=$|[\s`"'),.;:!?])/gim;
 
 export interface SessionSource {
   path: string;
@@ -130,13 +129,13 @@ export function linkedFiles(text: string, project?: string): string[] {
     } catch {
       // fica como veio
     }
-    if (p.startsWith('file://')) p = p.slice(7);
-    if (/^[a-z]+:/i.test(p)) return;
-    if (!isAbsolute(p)) {
+    if (p.startsWith('file://')) p = p.slice(7).replace(/^\/(?=[a-z]:\/)/i, '');
+    if (/^[a-z]{2,}:/i.test(p)) return;
+    if (!pathLib(p).isAbsolute(p)) {
       if (!project) return;
-      p = join(project, p);
+      p = pathLib(project).join(project, p);
     }
-    p = normalize(p);
+    p = pathLib(p).normalize(p);
     if (!pathProblem(p)) out.add(p);
   };
   for (const m of text.matchAll(LINK_RE)) add(m[1]);
@@ -303,7 +302,11 @@ export class DeliveryIndex {
     const id = `${s.account}:${s.sessionId}:${t.start.id}`;
     const attachments: DeliveryAttachment[] = [];
     const paths = new Map<string, string | undefined>();
-    for (const f of t.files) if (!pathProblem(f.path) && !paths.has(f.path)) paths.set(f.path, f.caption);
+    for (const f of t.files) {
+      if (pathProblem(f.path)) continue;
+      const p = pathLib(f.path).normalize(f.path);
+      if (!paths.has(p)) paths.set(p, f.caption);
+    }
     for (const p of linkedFiles(text, s.project)) if (!paths.has(p)) paths.set(p, undefined);
     for (const [path, caption] of paths) {
       const ft = fileType(path);
